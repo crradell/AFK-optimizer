@@ -4,13 +4,13 @@ import java.util.Map;
 import java.util.Set;
 import javax.inject.Inject;
 import net.runelite.api.Client;
-import net.runelite.api.InventoryID;
 import net.runelite.api.Item;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.events.GameTick;
+import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.gameval.InventoryID;
 import net.runelite.api.widgets.Widget;
-import net.runelite.api.widgets.WidgetID;
 import net.runelite.client.Notifier;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.plugins.Plugin;
@@ -115,8 +115,8 @@ public class AfkTimerPlugin extends Plugin
 
 	private boolean isBankOpen()
 	{
-		Widget bankWidget = client.getWidget(WidgetID.BANK_GROUP_ID, 0);
-		Widget depositBoxWidget = client.getWidget(WidgetID.DEPOSIT_BOX_GROUP_ID, 0);
+		Widget bankWidget = client.getWidget(InterfaceID.BANKMAIN, 0);
+		Widget depositBoxWidget = client.getWidget(InterfaceID.BANK_DEPOSITBOX, 0);
 		return (bankWidget != null && !bankWidget.isHidden())
 				|| (depositBoxWidget != null && !depositBoxWidget.isHidden());
 	}
@@ -295,7 +295,7 @@ public class AfkTimerPlugin extends Plugin
 
 	private int countItemsByNameContains(String text)
 	{
-		ItemContainer inv = client.getItemContainer(InventoryID.INVENTORY);
+		ItemContainer inv = client.getItemContainer(InventoryID.INV);
 		if (inv == null)
 		{
 			return 0;
@@ -317,7 +317,7 @@ public class AfkTimerPlugin extends Plugin
 
 	private int getUsedInventorySlots()
 	{
-		ItemContainer inv = client.getItemContainer(InventoryID.INVENTORY);
+		ItemContainer inv = client.getItemContainer(InventoryID.INV);
 		if (inv == null)
 		{
 			return 0;
