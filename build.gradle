@@ -14,7 +14,7 @@ repositories {
 }
 
 def runeLiteVersion = 'latest.release'
-def pluginMainClass = 'com.afkoptimizer.ExamplePluginTest'
+def pluginMainClass = 'com.afkoptimizer.AfkTimerPluginTest'
 
 dependencies {
 	compileOnly group: 'net.runelite', name:'client', version: runeLiteVersion
@@ -27,7 +27,7 @@ dependencies {
 	testImplementation group: 'net.runelite', name:'jshell', version: runeLiteVersion
 }
 
-group = 'com.example'
+group = 'com.afkoptimizer'
 
 tasks.withType(JavaCompile).configureEach {
 	options.encoding = 'UTF-8'
@@ -36,8 +36,7 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.register('run', JavaExec) {
 	classpath = sourceSets.test.runtimeClasspath
-	com.afkoptimizer.AfkTimerPlugin = pluginMainClass
-
+	mainClass = pluginMainClass
 	jvmArgs "-ea"
 	args "--developer-mode", "--debug"
 }
