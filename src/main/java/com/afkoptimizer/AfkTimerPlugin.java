@@ -9,6 +9,8 @@ import net.runelite.api.Item;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.events.GameTick;
+import net.runelite.api.widgets.Widget;
+import net.runelite.api.widgets.WidgetID;
 import net.runelite.client.Notifier;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.plugins.Plugin;
@@ -35,18 +37,25 @@ public class AfkTimerPlugin extends Plugin
 
 	private static final int SOUND_BELL = 2655;
 
+	private static final Set<Integer> BOWSTRING_ANIMS = Set.of(
+			6678, 6679, 6680, 6681, 6685, // Shortbows (Oak -> Magic)
+			6682, 6683, 6684, 6688, 6689  // Longbows (Oak -> Magic)
+	);
+
+	private static final Set<Integer> GEM_CUTTING_ANIMS = Set.of(
+			886, 887, 888, 889, 890, 2717 // Diamond, Ruby, Sapphire, Emerald, Dragonstone, Onyx
+	);
+
 	// Animaciones de tiempo fijo por acción (en ticks)
 	private static final Map<Integer, Integer> SKILLING_ANIM_TICKS = Map.ofEntries(
-			// Fletching
-			Map.entry(6688, 2),  // Bowstring Yew longbow
-			Map.entry(6684, 2),  // Bowstring Magic longbow
-			Map.entry(6678, 2),  // Bowstring Shortbow
-			Map.entry(6679, 2),  // Bowstring Longbow
-			Map.entry(1248, 3),  // Cortar logs
-			// Crafting
-			Map.entry(887, 2),   // Cortar gemas (Rubies / general)
-			Map.entry(886, 2),   // Cortar gemas (Sapphire/Emerald)
-			Map.entry(888, 2),   // Cortar gemas (Diamond)
+			// Fletching (Bowstrings)
+			Map.entry(6678, 2), Map.entry(6679, 2), Map.entry(6680, 2), Map.entry(6681, 2), Map.entry(6685, 2),
+			Map.entry(6682, 2), Map.entry(6683, 2), Map.entry(6684, 2), Map.entry(6688, 2), Map.entry(6689, 2),
+			Map.entry(1248, 3),  // Fletching: Cortar logs
+			// Crafting (Gemas)
+			Map.entry(886, 2), Map.entry(887, 2), Map.entry(888, 2),
+			Map.entry(889, 2), Map.entry(890, 2), Map.entry(2717, 2),
+			// Crafting (Otros)
 			Map.entry(884, 3),   // Glassblowing
 			Map.entry(7531, 2),  // Battlestaff
 			Map.entry(1249, 3),  // D'hide / Leather items
@@ -63,8 +72,9 @@ public class AfkTimerPlugin extends Plugin
 
 	// Animaciones de recolección aleatoria (muestran espacios libres hasta llenar inventario)
 	private static final Set<Integer> GATHERING_ANIMS = Set.of(
-			623,    // Fishing: Anglerfish
-			1193,   // Fishing: Karambwan (spot estándar)
+			622,    // Fishing: Barbarian / Heavy rod
+			623,    // Fishing: Anglerfish / Rod estándar
+			1193,   // Fishing: Karambwan
 			13576,  // Sailing: Salvaging hook (fase 1)
 			13577   // Sailing: Salvaging hook (fase 2)
 	);
@@ -78,6 +88,7 @@ public class AfkTimerPlugin extends Plugin
 	private int ticksSinceLastAction = 0;
 	private boolean wasActive = false;
 	private WorldPoint lastPlayerLoc = null;
+	private int bankCloseCooldown = 0;
 
 	@Override
 	protected void startUp()
@@ -90,6 +101,7 @@ public class AfkTimerPlugin extends Plugin
 	{
 		overlayManager.remove(overlay);
 		resetState();
+		bankCloseCooldown = 0;
 	}
 
 	private void resetState()
@@ -101,6 +113,14 @@ public class AfkTimerPlugin extends Plugin
 		ticksSinceLastAction = 0;
 	}
 
+	private boolean isBankOpen()
+	{
+		Widget bankWidget = client.getWidget(WidgetID.BANK_GROUP_ID, 0);
+		Widget depositBoxWidget = client.getWidget(WidgetID.DEPOSIT_BOX_GROUP_ID, 0);
+		return (bankWidget != null && !bankWidget.isHidden())
+				|| (depositBoxWidget != null && !depositBoxWidget.isHidden());
+	}
+
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
@@ -109,11 +129,26 @@ public class AfkTimerPlugin extends Plugin
 			return;
 		}
 
+		if (isBankOpen())
+		{
+			resetState();
+			bankCloseCooldown = 2;
+			lastPlayerLoc = client.getLocalPlayer().getWorldLocation();
+			return;
+		}
+
+		if (bankCloseCooldown > 0)
+		{
+			bankCloseCooldown--;
+			lastPlayerLoc = client.getLocalPlayer().getWorldLocation();
+			return;
+		}
+
 		WorldPoint playerLoc = client.getLocalPlayer().getWorldLocation();
 		int currentAnim = client.getLocalPlayer().getAnimation();
 		int freeSlots = 28 - getUsedInventorySlots();
 
-		// 1. MODO ZMI (Ourania Altar): Corriendo hacia el altar
+		// 1. MODO ZMI (Ourania Altar)
 		if (playerLoc.getRegionID() == 12119)
 		{
 			int distToAltar = playerLoc.distanceTo(ZMI_ALTAR_POINT);
@@ -123,7 +158,6 @@ public class AfkTimerPlugin extends Plugin
 			{
 				gatheringMode = false;
 				int speed = client.getVarpValue(173) == 1 ? 2 : 1;
-				// Multiplicamos por 1.15 para compensar las curvas del pasillo de ZMI
 				ticksRemaining = (int) Math.ceil((distToAltar * 1.15) / speed);
 				ticksSinceLastAction = 0;
 				wasActive = true;
@@ -144,7 +178,7 @@ public class AfkTimerPlugin extends Plugin
 		}
 		lastPlayerLoc = playerLoc;
 
-		// 2. MODO RECOLECCIÓN (Anglerfish, Karambwan, Sailing Salvaging)
+		// 2. MODO RECOLECCIÓN (Anglerfish, Barbarian, Karambwan, Sailing Salvaging)
 		if (GATHERING_ANIMS.contains(currentAnim))
 		{
 			gatheringMode = true;
@@ -157,7 +191,6 @@ public class AfkTimerPlugin extends Plugin
 			}
 			else
 			{
-				// Inventario lleno -> terminar y tocar campana
 				gatheringMode = false;
 				triggerCompletionIfNeeded();
 			}
@@ -168,7 +201,6 @@ public class AfkTimerPlugin extends Plugin
 			ticksSinceLastAction++;
 			freeSlotsRemaining = freeSlots;
 
-			// Si el inventario se llenó o llevas 5 ticks sin animar (se movió el spot/naufragio)
 			if (freeSlots <= 0 || ticksSinceLastAction > 5)
 			{
 				gatheringMode = false;
@@ -221,35 +253,35 @@ public class AfkTimerPlugin extends Plugin
 
 	private int calculateRemainingCrafts(int animId)
 	{
+		if (BOWSTRING_ANIMS.contains(animId))
+		{
+			return countItemsByNameContains("(u)");
+		}
+		if (GEM_CUTTING_ANIMS.contains(animId))
+		{
+			int uncut = countItemsByNameContains("uncut");
+			return uncut > 0 ? uncut : Math.max(0, getUsedInventorySlots() - 1);
+		}
+
 		switch (animId)
 		{
-			case 6688:
-			case 6684:
-			case 6678:
-			case 6679:
-				return countItemsByNameContains("(u)");
-			case 363: // Herblore: cuenta solo pociones sin terminar "(unf)"
+			case 363:
 				int unf = countItemsByNameContains("(unf)");
 				return unf > 0 ? unf : (getUsedInventorySlots() / 2);
-			case 887:
-			case 886:
-			case 888: // Gemas: cuenta gemas "Uncut"
-				int uncut = countItemsByNameContains("uncut");
-				return uncut > 0 ? uncut : Math.max(0, getUsedInventorySlots() - 1);
 			case 8911:
-			case 898: // Smithing: cuenta barras (" bar") y divide entre 5 (platebody)
+			case 898:
 				int bars = countItemsByNameContains(" bar");
 				return bars > 0 ? (bars / 5) : 0;
-			case 1249: // Crafting D'hide: cuenta cueros ("leather") y divide entre 3 (body)
+			case 1249:
 				int hides = countItemsByNameContains("leather");
 				return hides > 0 ? (hides / 3) : 0;
-			case 13599: // Sailing: limpiar salvage en mesa
+			case 13599:
 				int salvage = countItemsByNameContains("salvage");
 				return salvage > 0 ? salvage : getUsedInventorySlots();
-			case 884: // Glassblowing: cuenta "Molten glass"
+			case 884:
 				int glass = countItemsByNameContains("molten glass");
 				return glass > 0 ? glass : Math.max(0, getUsedInventorySlots() - 1);
-			case 7531: // Battlestaff
+			case 7531:
 				return countItemsByNameContains("battlestaff");
 			default:
 				return getUsedInventorySlots();
