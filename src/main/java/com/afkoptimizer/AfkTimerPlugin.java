@@ -46,7 +46,6 @@ public class AfkTimerPlugin extends Plugin
 			886, 887, 888, 889, 890, 2717 // Diamond, Ruby, Sapphire, Emerald, Dragonstone, Onyx
 	);
 
-	// Animaciones de tiempo fijo por acción (en ticks)
 	private static final Map<Integer, Integer> SKILLING_ANIM_TICKS = Map.ofEntries(
 			// Fletching (Bowstrings)
 			Map.entry(6678, 2), Map.entry(6679, 2), Map.entry(6680, 2), Map.entry(6681, 2), Map.entry(6685, 2),
@@ -70,7 +69,6 @@ public class AfkTimerPlugin extends Plugin
 			Map.entry(13599, 4)  // Cleaning salvage
 	);
 
-	// Animaciones de recolección aleatoria (muestran espacios libres hasta llenar inventario)
 	private static final Set<Integer> GATHERING_ANIMS = Set.of(
 			622,    // Fishing: Barbarian / Heavy rod
 			623,    // Fishing: Anglerfish / Rod estándar
@@ -84,11 +82,12 @@ public class AfkTimerPlugin extends Plugin
 	private int ticksRemaining = 0;
 	private int freeSlotsRemaining = -1;
 	private boolean gatheringMode = false;
+	private boolean zmiRunningMode = false;
 	private int lastItemCheckCount = -1;
 	private int ticksSinceLastAction = 0;
 	private boolean wasActive = false;
 	private WorldPoint lastPlayerLoc = null;
-	private int bankCloseCooldown = 0;
+	private boolean waitForAnimReset = false;
 
 	@Override
 	protected void startUp()
@@ -100,25 +99,38 @@ public class AfkTimerPlugin extends Plugin
 	protected void shutDown()
 	{
 		overlayManager.remove(overlay);
-		resetState();
-		bankCloseCooldown = 0;
+		cancelOverlay();
+		waitForAnimReset = false;
 	}
 
-	private void resetState()
+	private void cancelOverlay()
 	{
 		ticksRemaining = 0;
 		freeSlotsRemaining = -1;
 		gatheringMode = false;
+		zmiRunningMode = false;
 		wasActive = false;
 		ticksSinceLastAction = 0;
 	}
 
-	private boolean isBankOpen()
+	private boolean isInterruptingInterfaceOpen()
 	{
 		Widget bankWidget = client.getWidget(InterfaceID.BANKMAIN, 0);
 		Widget depositBoxWidget = client.getWidget(InterfaceID.BANK_DEPOSITBOX, 0);
-		return (bankWidget != null && !bankWidget.isHidden())
-				|| (depositBoxWidget != null && !depositBoxWidget.isHidden());
+		Widget levelUpWidget = client.getWidget(InterfaceID.LEVELUP_DISPLAY, 0);
+		Widget dialogNpcWidget = client.getWidget(InterfaceID.CHAT_LEFT, 0);
+		Widget dialogPlayerWidget = client.getWidget(InterfaceID.CHAT_RIGHT, 0);
+
+		return isWidgetVisible(bankWidget)
+				|| isWidgetVisible(depositBoxWidget)
+				|| isWidgetVisible(levelUpWidget)
+				|| isWidgetVisible(dialogNpcWidget)
+				|| isWidgetVisible(dialogPlayerWidget);
+	}
+
+	private boolean isWidgetVisible(Widget widget)
+	{
+		return widget != null && !widget.isHidden();
 	}
 
 	@Subscribe
@@ -129,34 +141,33 @@ public class AfkTimerPlugin extends Plugin
 			return;
 		}
 
-		if (isBankOpen())
-		{
-			resetState();
-			bankCloseCooldown = 2;
-			lastPlayerLoc = client.getLocalPlayer().getWorldLocation();
-			return;
-		}
-
-		if (bankCloseCooldown > 0)
-		{
-			bankCloseCooldown--;
-			lastPlayerLoc = client.getLocalPlayer().getWorldLocation();
-			return;
-		}
-
 		WorldPoint playerLoc = client.getLocalPlayer().getWorldLocation();
 		int currentAnim = client.getLocalPlayer().getAnimation();
+
+		// 1. Interrupción inmediata si abres banco, caja de depósito, diálogo o subes de nivel
+		if (isInterruptingInterfaceOpen())
+		{
+			cancelOverlay();
+			if (currentAnim != -1)
+			{
+				waitForAnimReset = true;
+			}
+			lastPlayerLoc = playerLoc;
+			return;
+		}
+
+		boolean actuallyMoved = lastPlayerLoc != null && !playerLoc.equals(lastPlayerLoc);
 		int freeSlots = 28 - getUsedInventorySlots();
 
-		// 1. MODO ZMI (Ourania Altar)
+		// 2. MODO ZMI (Ourania Altar)
 		if (playerLoc.getRegionID() == 12119)
 		{
 			int distToAltar = playerLoc.distanceTo(ZMI_ALTAR_POINT);
-			boolean actuallyMoved = lastPlayerLoc != null && !playerLoc.equals(lastPlayerLoc);
 
 			if (actuallyMoved && distToAltar > 2 && distToAltar < 85)
 			{
 				gatheringMode = false;
+				zmiRunningMode = true;
 				int speed = client.getVarpValue(173) == 1 ? 2 : 1;
 				ticksRemaining = (int) Math.ceil((distToAltar * 1.15) / speed);
 				ticksSinceLastAction = 0;
@@ -164,24 +175,58 @@ public class AfkTimerPlugin extends Plugin
 				lastPlayerLoc = playerLoc;
 				return;
 			}
-			else if (!actuallyMoved && wasActive && currentAnim == -1)
+			else if (zmiRunningMode && !actuallyMoved)
 			{
-				ticksSinceLastAction++;
-				if (ticksSinceLastAction >= 2)
+				if (distToAltar <= 3)
 				{
 					ticksRemaining = 0;
+					zmiRunningMode = false;
 					triggerCompletionIfNeeded();
+				}
+				else
+				{
+					cancelOverlay();
 				}
 				lastPlayerLoc = playerLoc;
 				return;
 			}
 		}
+		else if (zmiRunningMode)
+		{
+			cancelOverlay();
+		}
+
+		// 3. Interrupción inmediata al moverse (misclick en bankstanding/fishing)
+		if (actuallyMoved)
+		{
+			if (wasActive || gatheringMode)
+			{
+				cancelOverlay();
+			}
+			if (currentAnim != -1)
+			{
+				waitForAnimReset = true;
+			}
+			lastPlayerLoc = playerLoc;
+			return;
+		}
 		lastPlayerLoc = playerLoc;
 
-		// 2. MODO RECOLECCIÓN (Anglerfish, Barbarian, Karambwan, Sailing Salvaging)
+		// Ignora únicamente la animación residual de una acción ya cancelada hasta que el personaje quede en reposo (-1)
+		if (waitForAnimReset)
+		{
+			if (currentAnim == -1)
+			{
+				waitForAnimReset = false;
+			}
+			return;
+		}
+
+		// 4. MODO RECOLECCIÓN (Anglerfish, Barbarian, Karambwan, Sailing Salvaging)
 		if (GATHERING_ANIMS.contains(currentAnim))
 		{
 			gatheringMode = true;
+			zmiRunningMode = false;
 			freeSlotsRemaining = freeSlots;
 			ticksSinceLastAction = 0;
 
@@ -201,7 +246,12 @@ public class AfkTimerPlugin extends Plugin
 			ticksSinceLastAction++;
 			freeSlotsRemaining = freeSlots;
 
-			if (freeSlots <= 0 || ticksSinceLastAction > 5)
+			if (freeSlots <= 0)
+			{
+				gatheringMode = false;
+				triggerCompletionIfNeeded();
+			}
+			else if (ticksSinceLastAction > 4 || (currentAnim != -1 && !GATHERING_ANIMS.contains(currentAnim)))
 			{
 				gatheringMode = false;
 				triggerCompletionIfNeeded();
@@ -209,10 +259,11 @@ public class AfkTimerPlugin extends Plugin
 			return;
 		}
 
-		// 3. MODO SKILLING AFK (Tiempo fijo por material restante)
+		// 5. MODO SKILLING AFK (Tiempo fijo por material restante)
 		if (SKILLING_ANIM_TICKS.containsKey(currentAnim))
 		{
 			gatheringMode = false;
+			zmiRunningMode = false;
 			int ticksPerAction = SKILLING_ANIM_TICKS.get(currentAnim);
 			int remainingCrafts = calculateRemainingCrafts(currentAnim);
 
@@ -227,13 +278,20 @@ public class AfkTimerPlugin extends Plugin
 		}
 		else if (ticksRemaining > 0)
 		{
+			if (currentAnim != -1)
+			{
+				cancelOverlay();
+				return;
+			}
+
 			ticksRemaining--;
 			ticksSinceLastAction++;
 
 			int currentCrafts = getCurrentTrackableCount();
-			if (ticksSinceLastAction > 6 && currentCrafts == lastItemCheckCount)
+			if (ticksSinceLastAction > 3 && currentCrafts == lastItemCheckCount)
 			{
-				ticksRemaining = 0;
+				cancelOverlay();
+				return;
 			}
 			lastItemCheckCount = currentCrafts;
 		}
@@ -243,7 +301,7 @@ public class AfkTimerPlugin extends Plugin
 
 	private void triggerCompletionIfNeeded()
 	{
-		if (wasActive && ticksRemaining <= 0 && !gatheringMode)
+		if (wasActive && ticksRemaining <= 0 && !gatheringMode && !zmiRunningMode)
 		{
 			wasActive = false;
 			client.playSoundEffect(SOUND_BELL);
